@@ -84,10 +84,11 @@ body.calib .app{grid-template-columns:minmax(0,1fr) minmax(0,1.6fr)}
       </div>
       <div class="row" style="margin-top:10px">
         <button class="pri" id="bCam">Start camera</button>
+        <div class="seg" role="group" aria-label="Camera side"><button id="fRear">Rear</button><button id="fFront">Front</button></div>
         <select id="camSel" aria-label="Camera"><option value="">Default camera</option></select>
         <button id="bCal" disabled>Set table corners</button>
       </div>
-      <div class="small" style="margin-top:8px">Ball motion <span id="mv">0</span> px · threshold <span id="mt">8</span> · <span id="poseSt">Wave detection: off</span></div>
+      <div class="small" style="margin-top:8px">Balls seen <span id="bs">0</span> · moving <span id="mv">0</span> (needs <span id="mt">1</span>) · <span id="poseSt">Wave detection: off</span></div>
       <div class="meter"><i id="mbar"></i><b id="mth"></b></div>
     </div>
 
@@ -107,8 +108,9 @@ body.calib .app{grid-template-columns:minmax(0,1fr) minmax(0,1.6fr)}
     <div class="card">
       <details>
         <summary>Sensitivity and rules</summary>
-        <label class="s">Pixel change threshold <output id="o_diff"></output><input type="range" id="diff" min="10" max="90" step="1"></label>
-        <label class="s">Moving pixels needed for "balls moving" <output id="o_minPx"></output><input type="range" id="minPx" min="1" max="200" step="1"></label>
+        <label class="s">Ball vs cloth contrast (lower finds more balls, higher ignores more noise) <output id="o_diff"></output><input type="range" id="diff" min="8" max="80" step="1"></label>
+        <label class="s">Moving balls needed to count as a shot <output id="o_minPx"></output><input type="range" id="minPx" min="1" max="4" step="1"></label>
+        <label class="s" style="grid-template-columns:1fr auto">Table size <select id="table"><option value="100">9 ft</option><option value="88">8 ft</option><option value="78">7 ft</option></select></label>
         <label class="s">Motion must last to count as a shot (ms) <output id="o_confirm"></output><input type="range" id="confirm" min="50" max="1000" step="25"></label>
         <label class="s">Stillness needed to call balls settled (ms) <output id="o_settle"></output><input type="range" id="settle" min="300" max="3000" step="50"></label>
         <label class="s">Compare against frame from (ms ago) <output id="o_lag"></output><input type="range" id="lag" min="66" max="600" step="33"></label>
@@ -122,7 +124,7 @@ body.calib .app{grid-template-columns:minmax(0,1fr) minmax(0,1.6fr)}
         <label class="c"><input type="checkbox" id="needHead"> Wave must be with hand above the head</label>
         <label class="c"><input type="checkbox" id="voice"> Spoken calls ("ten seconds", "extension")</label>
         <label class="c"><input type="checkbox" id="solo"> Solo practice (one player)</label>
-        <label class="c"><input type="checkbox" id="debug"> Show motion pixels and player boxes on the camera view</label>
+        <label class="c"><input type="checkbox" id="debug"> Show detected balls (yellow = still, red = moving) and player boxes on the camera view</label>
         <button id="bReset">Restore defaults</button>
       </details>
       <p class="small" style="margin:10px 0 0">Keys: <kbd>N</kbd> new rack, <kbd>Tab</kbd> switch shooter, <kbd>E</kbd> extension, <kbd>S</kbd> start, <kbd>Space</kbd> shot taken, <kbd>R</kbd> reset to full time, <kbd>P</kbd> pause, <kbd>F</kbd> clock only.</p>
@@ -254,7 +256,84 @@ var Engine = (function(){
     var pw=(x1-x0)*pad, ph=(y1-y0)*pad;
     return {x0:Math.floor((x0-pw)*w), y0:Math.floor((y0-ph)*h), x1:Math.ceil((x1+pw)*w), y1:Math.ceil((y1+ph)*h)};
   }
-  return {polyMask:polyMask, motion:motion, Clock:Clock, Wave:Wave, poseBox:poseBox};
+
+  // ---- Ball detection: segment non-cloth pixels, keep ball-shaped blobs only.
+  function clothColor(cur, mask, w, h){
+    var rs=[],gs=[],bs=[];
+    for (var i=0;i<w*h;i+=7){ if(!mask[i]) continue; rs.push(cur[i*4]); gs.push(cur[i*4+1]); bs.push(cur[i*4+2]); }
+    if (rs.length<20) return null;
+    var med=function(a){a.sort(function(x,y){return x-y}); return a[a.length>>1];};
+    var r=med(rs), g=med(gs), b=med(bs), sum=r+g+b+1;
+    return {r:r,g:g,b:b,s:sum,cr:r/sum,cg:g/sum};
+  }
+  function findBalls(cur, mask, w, h, cloth, o, d, lab, boxes){
+    var n=w*h, fg=lab && lab.length===n ? lab : new Int32Array(n);
+    for (var i=0;i<n;i++){
+      if(!mask[i]){fg[i]=0;continue;}
+      var p=i*4, r=cur[p], g=cur[p+1], b=cur[p+2], s=r+g+b+1;
+      var cd=Math.hypot(r/s-cloth.cr, g/s-cloth.cg)*300, ratio=s/cloth.s;
+      fg[i]=(cd>o.diff || ratio<0.3 || ratio>1.9) ? -1 : 0;
+    }
+    var balls=[], stack=new Int32Array(n), label=0;
+    var amin=0.25*Math.PI*d*d/4, amax=3*Math.PI*d*d/4, dmax=Math.max(4,2.4*d);
+    for (var st=0; st<n; st++){
+      if (fg[st]!==-1) continue;
+      label++; var sp=0; stack[sp++]=st; fg[st]=label;
+      var area=0,sx=0,sy=0,x0=w,y0=h,x1=0,y1=0;
+      while(sp){
+        var q=stack[--sp], qx=q%w, qy=(q-qx)/w; area++; sx+=qx; sy+=qy;
+        if(qx<x0)x0=qx; if(qx>x1)x1=qx; if(qy<y0)y0=qy; if(qy>y1)y1=qy;
+        if(qx>0&&fg[q-1]===-1){fg[q-1]=label;stack[sp++]=q-1;}
+        if(qx<w-1&&fg[q+1]===-1){fg[q+1]=label;stack[sp++]=q+1;}
+        if(qy>0&&fg[q-w]===-1){fg[q-w]=label;stack[sp++]=q-w;}
+        if(qy<h-1&&fg[q+w]===-1){fg[q+w]=label;stack[sp++]=q+w;}
+      }
+      var bw=x1-x0+1, bh=y1-y0+1, asp=Math.max(bw,bh)/Math.min(bw,bh), fill=area/(bw*bh);
+      if (area<amin||area>amax||bw>dmax||bh>dmax||asp>2.2||fill<0.45) continue;
+      var cx=sx/area, cy=sy/area, inBox=false;
+      for (var k=0;k<boxes.length;k++){var bx=boxes[k]; if(cx>=bx.x0&&cx<=bx.x1&&cy>=bx.y0&&cy<=bx.y1){inBox=true;break;}}
+      if (!inBox) balls.push({x:cx,y:cy,a:area});
+    }
+    return balls;
+  }
+  // Frame-to-frame ball tracker. A ball counts as moving only if a tracked ball has
+  // shifted more than tol since lag ms ago. New/uncovered balls never count as moving.
+  function Tracker(){ this.tracks=[]; this.id=0; }
+  Tracker.prototype.update=function(now, balls, d, lag){
+    var gate=Math.max(4,2.6*d), tol=Math.max(1.6,0.45*d), used=new Array(balls.length);
+    var tr=this.tracks, pairs=[], tused=new Array(tr.length);
+    // A track seen last frame may follow a rolling ball (wide gate). A track that was hidden
+    // (hand, cue, body over it) may only pick up a ball at the same spot, so a ball being
+    // uncovered never looks like a ball that moved.
+    for (var t=0;t<tr.length;t++){
+      var T=tr[t], g=(now-T.last<=90)?gate:tol*1.5;
+      for (var i=0;i<balls.length;i++){ var dd=Math.hypot(balls[i].x-T.x,balls[i].y-T.y); if(dd<g) pairs.push([dd,t,i]); }
+    }
+    pairs.sort(function(a,b){return a[0]-b[0];});
+    for (var pi=0;pi<pairs.length;pi++){
+      var P=pairs[pi]; if(tused[P[1]]||used[P[2]]) continue; tused[P[1]]=used[P[2]]=true;
+      var T1=tr[P[1]], bb=balls[P[2]];
+      if (now-T1.last>90) T1.hist=[]; // reappeared: restart its history, not moving
+      T1.x=bb.x; T1.y=bb.y; T1.last=now; T1.hist.push({t:now,x:T1.x,y:T1.y});
+      if (T1.hist.length===1) T1.born=now;
+    }
+    for (var j=0;j<balls.length;j++) if(!used[j]) tr.push({id:++this.id,x:balls[j].x,y:balls[j].y,last:now,born:now,hist:[{t:now,x:balls[j].x,y:balls[j].y}]});
+    this.tracks=tr=tr.filter(function(T){return now-T.last<600;});
+    var moving=0;
+    for (var m=0;m<tr.length;m++){
+      var T2=tr[m]; T2.moving=false;
+      while(T2.hist.length>2 && T2.hist[1].t<=now-lag) T2.hist.shift();
+      if (T2.last!==now || now-T2.born<lag) continue;
+      var h0=T2.hist[0]; if (h0.t>now-lag*0.8) continue;
+      if (Math.hypot(T2.x-h0.x,T2.y-h0.y)>tol){ T2.moving=true; moving++; }
+    }
+    return moving;
+  };
+  function ballDiameter(corners, w, h, tableIn){
+    var L=0; for (var i=0;i<corners.length;i++){var a=corners[i],b=corners[(i+1)%corners.length]; L=Math.max(L,Math.hypot((a.x-b.x)*w,(a.y-b.y)*h));}
+    return L*2.25/(tableIn||100);
+  }
+  return {polyMask:polyMask, motion:motion, Clock:Clock, Wave:Wave, poseBox:poseBox, clothColor:clothColor, findBalls:findBalls, Tracker:Tracker, ballDiameter:ballDiameter};
 })();
 if (typeof module!=='undefined') module.exports=Engine;
 </script>
@@ -263,20 +342,20 @@ if (typeof module!=='undefined') module.exports=Engine;
 <script>
 {
 const $=id=>document.getElementById(id);
-const DEF={diff:28,minPx:8,confirm:150,settle:1000,lag:200,shot:30,ext:30,warn:10,swings:3,startAtStop:true,breakFree:true,usePose:true,needHead:true,voice:true,solo:false,debug:true,waveAmp:0.35};
-const KEY='poolShotClock.v1';
-let saved={}; try{saved=JSON.parse(localStorage.getItem(KEY)||'{}')}catch(e){}
+const DEF={facing:'environment',table:100,diff:25,minPx:1,confirm:150,settle:1000,lag:200,shot:30,ext:30,warn:10,swings:3,startAtStop:true,breakFree:true,usePose:true,needHead:true,voice:true,solo:false,debug:true,waveAmp:0.35};
+const KEY='poolShotClock.v2';
+let saved={}; try{saved=JSON.parse(localStorage.getItem(KEY)||'null')||JSON.parse(localStorage.getItem('poolShotClock.v1')||'{}');if(!localStorage.getItem(KEY))delete saved.o;}catch(e){}
 const O=Object.assign({},DEF,saved.o||{});
 let corners=saved.corners||null;
 const save=()=>{try{localStorage.setItem(KEY,JSON.stringify({o:O,corners,names:[$('n0').value,$('n1').value]}))}catch(e){}};
 if(saved.names){$('n0').value=saved.names[0];$('n1').value=saved.names[1];}
 
 const clock=new Engine.Clock(O), wave=new Engine.Wave();
-const W=320; let H=180;
+const W=384; let H=216;
 const view=$('view'), vctx=view.getContext('2d');
 const proc=document.createElement('canvas'), pctx=proc.getContext('2d',{willReadFrequently:true});
 const video=document.createElement('video'); video.playsInline=true; video.muted=true;
-let stream=null, mask=null, frames=[], changedBuf=null, lastRes=null, poses=[], boxes=[], calib=null;
+let stream=null, mask=null, labBuf=null, cloth=null, frameN=0, ballD=6, seen=[], tracker=new Engine.Tracker(), lastRes=null, poses=[], boxes=[], calib=null;
 let landmarker=null, poseBusy=false, lastPoseT=0;
 
 // ---------- settings UI
@@ -287,6 +366,7 @@ function bindSettings(){
   checks.forEach(k=>{const el=$(k);el.checked=!!O[k];el.onchange=()=>{O[k]=el.checked;save();if(k==='usePose'&&O.usePose&&stream)loadPose();if(k==='solo')renderPlayers();}});
 }
 bindSettings();
+$('table').value=O.table;$('table').onchange=()=>{O.table=+$('table').value;save();buildMask();};
 $('bReset').onclick=()=>{Object.assign(O,DEF);bindSettings();save();renderPlayers();};
 $('n0').oninput=$('n1').oninput=save;
 
@@ -328,11 +408,11 @@ async function startCam(){
     $('hint').style.display='grid';return;}
   if(stream)stream.getTracks().forEach(t=>t.stop());
   const id=$('camSel').value;
-  const c={audio:false,video:id?{deviceId:{exact:id},width:{ideal:1280},height:{ideal:720}}:{facingMode:{ideal:'environment'},width:{ideal:1280},height:{ideal:720}}};
+  const c={audio:false,video:id?{deviceId:{exact:id},width:{ideal:1280},height:{ideal:720}}:{facingMode:{ideal:O.facing},width:{ideal:1280},height:{ideal:720}}};
   try{stream=await navigator.mediaDevices.getUserMedia(c);}catch(e){const why={NotAllowedError:inFrame?'the app showing this page blocks the camera. Open it directly in Chrome or Safari.':'the browser or phone settings refused. On iPhone check Settings > Safari (or Chrome) > Camera; on Android check site settings.',NotReadableError:'another app is using the camera. Close it and try again.',OverconstrainedError:'that camera is unavailable. Pick Default camera.',NotFoundError:'no camera found.'}[e.name]||e.message;
     $('hint').textContent='Camera error ('+e.name+'): '+why;$('hint').style.display='grid';return;}
   video.srcObject=stream; await video.play();
-  H=Math.round(W*video.videoHeight/video.videoWidth)||180; proc.width=W; proc.height=H; frames=[];
+  H=Math.round(W*video.videoHeight/video.videoWidth)||216; proc.width=W; proc.height=H; cloth=null; tracker=new Engine.Tracker();
   $('camBox').style.aspectRatio=video.videoWidth+'/'+video.videoHeight;
   $('bCam').textContent='Restart camera'; $('bCal').disabled=false;
   buildMask(); listCams();
@@ -342,8 +422,11 @@ async function startCam(){
   if(O.usePose)loadPose();
   requestAnimationFrame(loop);
 }
-$('bCam').onclick=startCam; $('camSel').onchange=()=>{if(stream)startCam();};
-function buildMask(){ mask = corners&&corners.length===4 ? Engine.polyMask(corners,W,H) : null; changedBuf=new Uint8Array(W*H); }
+$('bCam').onclick=startCam;
+const setFacing=f=>{O.facing=f;save();$('fRear').classList.toggle('on',f==='environment');$('fFront').classList.toggle('on',f==='user');$('camSel').value='';if(stream)startCam();};
+$('fRear').onclick=()=>setFacing('environment');$('fFront').onclick=()=>setFacing('user');
+$('fRear').classList.toggle('on',O.facing==='environment');$('fFront').classList.toggle('on',O.facing==='user'); $('camSel').onchange=()=>{if(stream)startCam();};
+function buildMask(){ mask = corners&&corners.length===4 ? Engine.polyMask(corners,W,H) : null; labBuf=new Int32Array(W*H); cloth=null; tracker=new Engine.Tracker(); if(corners)ballD=Engine.ballDiameter(corners,W,H,O.table); }
 
 // ---------- calibration
 function startCalib(){calib=[];document.body.classList.add('calib');$('hint').style.display='grid';$('hint').style.pointerEvents='none';$('hint').textContent='Tap corner 1 of 4';}
@@ -385,11 +468,10 @@ function loop(){
   if(O.usePose)runPose(now); else {poses=[];boxes=[];}
   pctx.drawImage(video,0,0,W,H);
   const cur=pctx.getImageData(0,0,W,H).data;
-  frames.push({t:now,d:cur}); while(frames.length>2&&frames[1].t<=now-O.lag)frames.shift();
   let px=-1;
-  if(mask&&!calib&&frames.length>1&&now-frames[0].t>=O.lag*0.8){
-    lastRes=Engine.motion(cur,frames[0].d,mask,W,H,O.diff,boxes,changedBuf);
-    px=lastRes.global?-1:lastRes.count;
+  if(mask&&!calib){
+    if(!cloth||frameN%30===0)cloth=Engine.clothColor(cur,mask,W,H)||cloth; frameN++;
+    if(cloth){seen=Engine.findBalls(cur,mask,W,H,cloth,O,ballD,labBuf,boxes);px=tracker.update(now,seen,ballD,O.lag);lastRes=true;}
   }
   clock.sample(now,px);
   handleEvents(); draw(cur); render(px);
@@ -400,10 +482,8 @@ function draw(cur){
   if(view.width!==Math.round(vw*dpr)){view.width=Math.round(vw*dpr);view.height=Math.round(vh*dpr);}
   const cw=view.width,chh=view.height; vctx.drawImage(video,0,0,cw,chh);
   if(O.debug&&lastRes&&mask&&!calib){
-    const img=vctx.createImageData(W,H),ch=lastRes.changed;
-    for(let i=0;i<ch.length;i++)if(ch[i]===1){img.data[i*4]=255;img.data[i*4+1]=40;img.data[i*4+2]=40;img.data[i*4+3]=230;}
-    const t=draw.t||(draw.t=document.createElement('canvas'));if(t.width!==W||t.height!==H){t.width=W;t.height=H;}t.getContext('2d').putImageData(img,0,0);
-    vctx.imageSmoothingEnabled=false;vctx.drawImage(t,0,0,cw,chh);vctx.imageSmoothingEnabled=true;
+    vctx.lineWidth=2.5*dpr;
+    tracker.tracks.forEach(T=>{if(T.last<performance.now()-100)return;vctx.strokeStyle=T.moving?'#ff3b3b':'#ffe14d';vctx.beginPath();vctx.arc(T.x/W*cw,T.y/H*chh,Math.max(5*dpr,ballD/W*cw*0.8),0,7);vctx.stroke();});
     vctx.fillStyle='rgba(31,111,209,.25)';vctx.strokeStyle='#1f6fd1';vctx.lineWidth=2*dpr;
     boxes.forEach(b=>{const x=b.x0/W*cw,y=b.y0/H*chh,w=(b.x1-b.x0)/W*cw,h=(b.y1-b.y0)/H*chh;vctx.fillRect(x,y,w,h);vctx.strokeRect(x,y,w,h);});
     vctx.fillStyle='#fff';poses.forEach(L=>[0,11,12,13,14,15,16].forEach(i=>{const q=L[i];vctx.beginPath();vctx.arc(q.x*cw,q.y*chh,4*dpr,0,7);vctx.fill();}));
@@ -424,7 +504,7 @@ function render(px){
   const bar=$('bar'); bar.style.width=(m==='running'?Math.min(100,r/Math.max(full,r)*100):m==='expired'?0:100)+'%';
   bar.style.background=m==='running'&&r<=5?'var(--bad)':m==='running'&&r<=O.warn?'var(--warn)':'var(--ok)';
   $('state').textContent=LABEL[m]; $('info').textContent=`Rack ${clock.rack} · Shot ${clock.shots}`;
-  if(px>=0){$('mv').textContent=px;$('mbar').style.width=Math.min(100,px/(O.minPx*3)*100)+'%';}
+  if(px>=0){$('mv').textContent=px;$('bs').textContent=seen.length;$('mbar').style.width=Math.min(100,px/(O.minPx*3)*100)+'%';}
   $('mt').textContent=O.minPx; $('mth').style.left='33.3%';
   $('bPause').innerHTML=(m==='paused'?'Resume':'Pause')+' <kbd>P</kbd>';
 }
