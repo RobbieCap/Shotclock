@@ -272,12 +272,33 @@ var Engine = (function(){
       if(!mask[i]){fg[i]=0;continue;}
       var p=i*4, r=cur[p], g=cur[p+1], b=cur[p+2], s=r+g+b+1;
       var cd=Math.hypot(r/s-cloth.cr, g/s-cloth.cg)*300, ratio=s/cloth.s;
-      fg[i]=(cd>o.diff || ratio<0.3 || ratio>1.9) ? -1 : 0;
+      // darker pixels with cloth's own colour are shadow (player, rail, cue), not foreground
+      fg[i]=(cd>o.diff || ratio<0.2 || ratio>1.9) ? -1 : 0;
     }
-    var balls=[], stack=new Int32Array(n), label=0;
+    var balls=blobs(fg, w, h, d, boxes, -1);
+    // Second pass for the cue ball: white/grey pixels only, so it is still found when it
+    // touches a shadow, the cue tip, a hand or another ball.
+    var clothNeutral=(Math.max(cloth.r,cloth.g,cloth.b)-Math.min(cloth.r,cloth.g,cloth.b))<0.3*Math.max(cloth.r,cloth.g,cloth.b,1);
+    if (!clothNeutral){
+      for (var j=0;j<n;j++){
+        if(!mask[j]){fg[j]=0;continue;}
+        var p2=j*4, R=cur[p2], G=cur[p2+1], B=cur[p2+2], mx=Math.max(R,G,B), mn=Math.min(R,G,B);
+        fg[j]=(mx>70 && mx-mn<0.25*mx && (R+G+B)>0.8*cloth.s) ? -1 : 0;
+      }
+      var whites=blobs(fg, w, h, d, boxes, -1);
+      for (var k=0;k<whites.length;k++){
+        var wb=whites[k], dup=false;
+        for (var m=0;m<balls.length;m++){ if(Math.hypot(balls[m].x-wb.x,balls[m].y-wb.y)<d*0.7 && balls[m].a<1.6*wb.a){ balls[m]=wb; dup=true; break; } }
+        if(!dup){ wb.white=true; balls.push(wb); }
+      }
+    }
+    return balls;
+  }
+  function blobs(fg, w, h, d, boxes, want){
+    var n=w*h, balls=[], stack=new Int32Array(n), label=0;
     var amin=0.25*Math.PI*d*d/4, amax=3*Math.PI*d*d/4, dmax=Math.max(4,2.4*d);
     for (var st=0; st<n; st++){
-      if (fg[st]!==-1) continue;
+      if (fg[st]!==want) continue;
       label++; var sp=0; stack[sp++]=st; fg[st]=label;
       var area=0,sx=0,sy=0,x0=w,y0=h,x1=0,y1=0;
       while(sp){
