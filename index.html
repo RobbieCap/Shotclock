@@ -36,6 +36,7 @@ button:disabled{opacity:.4;cursor:default}
 .pl.on{border-color:var(--cloth);background:#0f1c2e}
 .pl input{background:transparent;border:0;font:600 20px "Barlow Condensed",sans-serif;width:100%}
 .ext{font-size:13px;padding:3px 8px;border-radius:6px;background:#173b28;color:var(--ok);white-space:nowrap}.ext.used{background:#2a1a1a;color:#a66}
+.seg{display:inline-flex;border:1px solid var(--line);border-radius:10px;overflow:hidden}.seg button{border:0;border-radius:0;background:transparent;font-weight:600;padding:8px 16px}.seg button.on{background:var(--cloth)}
 .toast{position:absolute;left:50%;top:40%;transform:translate(-50%,-50%);font:800 clamp(36px,6vw,80px) "Barlow Condensed";background:var(--cloth);padding:10px 30px;border-radius:14px;opacity:0;pointer-events:none;transition:opacity .25s;white-space:nowrap}
 .toast.show{opacity:1}
 .side{display:flex;flex-direction:column;gap:12px}
@@ -63,6 +64,7 @@ body.calib .app{grid-template-columns:minmax(0,1fr) minmax(0,1.6fr)}
   <section class="clock" aria-live="polite">
     <div class="top">
       <span class="state" id="state">Camera off</span>
+      <div class="seg" role="group" aria-label="Players"><button id="m1">1 player</button><button id="m2">2 players</button></div>
       <span class="small" id="info">Rack 1 · Shot 0</span>
     </div>
     <div class="num idle" id="num">30</div>
@@ -430,6 +432,8 @@ function renderPlayers(){
   [0,1].forEach(p=>{const el=document.querySelector(`.pl[data-p="${p}"]`);el.classList.toggle('on',clock.player===p);
     const e=$('e'+p);e.textContent=clock.extUsed[p]?'Ext used':'Ext ready';e.classList.toggle('used',clock.extUsed[p]);});
   document.querySelector('.pl[data-p="1"]').style.display=O.solo?'none':'';
+  $('m1').classList.toggle('on',!!O.solo);$('m2').classList.toggle('on',!O.solo);$('bSwap').style.display=O.solo?'none':'';$('solo').checked=!!O.solo;
+  if(O.solo)clock.player=0;
   $('players').style.gridTemplateColumns=O.solo?'1fr':'1fr 1fr';
 }
 let toastT=0; function toast(t){const el=$('toast');el.textContent=t;el.classList.add('show');clearTimeout(toastT);toastT=setTimeout(()=>el.classList.remove('show'),1600);}
@@ -457,6 +461,7 @@ const act={
   reset:()=>{if(clock.mode==='running'||clock.mode==='expired')clock.startClock(performance.now());},
   full:()=>document.body.classList.toggle('clockonly'),
 };
+const setSolo=v=>{O.solo=v;save();renderPlayers();};$('m1').onclick=()=>setSolo(true);$('m2').onclick=()=>setSolo(false);
 $('bRack').onclick=act.rack;$('bSwap').onclick=act.swap;$('bExt').onclick=act.ext;$('bStart').onclick=act.start;$('bShot').onclick=act.shot;$('bPause').onclick=act.pause;$('bFull').onclick=act.full;
 $('bTest').onclick=()=>{audio();warnBeep();[5,4,3,2,1].forEach((n,i)=>setTimeout(()=>countBeep(n),1500+i*1000));setTimeout(buzzer,6500);};
 document.querySelectorAll('.pl').forEach(el=>el.addEventListener('click',e=>{if(e.target.tagName==='INPUT'||O.solo)return;clock.player=+el.dataset.p;renderPlayers();}));
