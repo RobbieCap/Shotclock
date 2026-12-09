@@ -290,7 +290,23 @@ $('n0').oninput=$('n1').oninput=save;
 
 // ---------- audio
 let ac=null;
-function audio(){ if(!ac){try{ac=new (window.AudioContext||window.webkitAudioContext)()}catch(e){}} if(ac&&ac.state==='suspended')ac.resume(); return ac; }
+// iOS: 'playback' session makes sound play even with the silent switch on (Safari 17+)
+try{ if(navigator.audioSession) navigator.audioSession.type='playback'; }catch(e){}
+function audio(){
+  if(!ac){try{ac=new (window.AudioContext||window.webkitAudioContext)();
+    const b=ac.createBuffer(1,1,22050),src=ac.createBufferSource();src.buffer=b;src.connect(ac.destination);src.start(0);}catch(e){}}
+  if(ac&&ac.state!=='running')ac.resume().catch(()=>{});
+  return ac;
+}
+// keep audio unlocked: any tap resumes it (iOS suspends it after the screen locks or the app is switched)
+['pointerdown','touchend','keydown'].forEach(t=>document.addEventListener(t,()=>audio(),{passive:true}));
+document.addEventListener('visibilitychange',()=>{if(!document.hidden&&ac)ac.resume().catch(()=>{});});
+function tone(freq,start,dur,vol){const a=ac,o=a.createOscillator(),g=a.createGain();o.type='square';o.frequency.value=freq;
+  g.gain.setValueAtTime(0.0001,start);g.gain.exponentialRampToValueAtTime(vol,start+0.01);g.gain.setValueAtTime(vol,start+dur-0.03);g.gain.exponentialRampToValueAtTime(0.0001,start+dur);
+  o.connect(g).connect(a.destination);o.start(start);o.stop(start+dur+0.02);}
+// 10 s warning: three rising beeps. Countdown 5..2: one short beep. 1: higher beep.
+function warnBeep(){const a=audio();if(!a)return;const t=a.currentTime+0.02;tone(784,t,0.18,0.5);tone(988,t+0.24,0.18,0.5);tone(1175,t+0.48,0.3,0.5);}
+function countBeep(n){const a=audio();if(!a)return;const t=a.currentTime+0.02;tone(n===1?1568:1047,t,n===1?0.25:0.15,0.55);}
 function beep(freq,dur,vol=0.35,type='square'){const a=audio();if(!a)return;const o=a.createOscillator(),g=a.createGain();o.type=type;o.frequency.value=freq;g.gain.setValueAtTime(vol,a.currentTime);g.gain.exponentialRampToValueAtTime(0.001,a.currentTime+dur);o.connect(g).connect(a.destination);o.start();o.stop(a.currentTime+dur);}
 function say(t){ if(!O.voice||!window.speechSynthesis)return; speechSynthesis.cancel(); const u=new SpeechSynthesisUtterance(t); u.rate=1.1; speechSynthesis.speak(u); }
 function buzzer(){ beep(180,1.2,0.5,'sawtooth'); beep(186,1.2,0.4,'square'); }
@@ -420,8 +436,8 @@ let toastT=0; function toast(t){const el=$('toast');el.textContent=t;el.classLis
 function handleEvents(){
   const ev=clock.events.splice(0);
   ev.forEach(e=>{
-    if(e==='warn'){beep(880,0.35);say(O.warn+' seconds');}
-    else if(/^count[1-5]$/.test(e)){beep(1200,0.12);}
+    if(e==='warn'){warnBeep();setTimeout(()=>say(O.warn+' seconds'),800);}
+    else if(/^count[1-5]$/.test(e)){countBeep(+e.slice(5));}
     else if(e==='expired'){buzzer();say('Time');}
     else if(e==='ext'){beep(660,.15);setTimeout(()=>beep(990,.25),160);toast('+'+O.ext+'s extension');say('Extension');renderPlayers();}
     else if(e==='extdenied'){beep(220,.4);toast('Extension already used');}
@@ -442,7 +458,7 @@ const act={
   full:()=>document.body.classList.toggle('clockonly'),
 };
 $('bRack').onclick=act.rack;$('bSwap').onclick=act.swap;$('bExt').onclick=act.ext;$('bStart').onclick=act.start;$('bShot').onclick=act.shot;$('bPause').onclick=act.pause;$('bFull').onclick=act.full;
-$('bTest').onclick=()=>{beep(880,.3);setTimeout(buzzer,500);say('Ten seconds');};
+$('bTest').onclick=()=>{audio();warnBeep();[5,4,3,2,1].forEach((n,i)=>setTimeout(()=>countBeep(n),1500+i*1000));setTimeout(buzzer,6500);};
 document.querySelectorAll('.pl').forEach(el=>el.addEventListener('click',e=>{if(e.target.tagName==='INPUT'||O.solo)return;clock.player=+el.dataset.p;renderPlayers();}));
 document.addEventListener('keydown',e=>{
   if(e.target.tagName==='INPUT'&&e.target.type!=='range'&&e.target.type!=='checkbox')return;
