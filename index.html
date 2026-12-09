@@ -1,0 +1,457 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Camera Shot Clock</title>
+<meta name="claude:search" content="A camera-driven pool shot clock. It watches the table through the device camera, starts a 30 second countdown when the balls stop rolling, resets on the next shot, and grants one extension per player per rack when a player waves. Dark scoreboard look with a giant countdown numeral.">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Barlow+Condensed:wght@600;800&family=Barlow:wght@400;600&display=swap" rel="stylesheet">
+<style>
+/* VOICE: tournament arena, calm until it matters.
+   IDEA: the shot clock box hung over a TV table.
+   PICTURE: one giant countdown numeral with a draining bar; camera view beside it.
+   COLOUR and TYPE: near-black, cloth blue support, amber at 10s, red at 5s; Barlow Condensed numerals.
+   LAYOUT: clock fills the left, camera + controls on the right; stacks on phones. */
+:root{--bg:#07090c;--panel:#10141b;--line:#212833;--ink:#eef2f6;--dim:#8a96a6;--cloth:#1f6fd1;--ok:#3ecf8e;--warn:#f5a623;--bad:#ff3b3b}
+*{box-sizing:border-box;min-width:0}
+html,body{height:100%}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.5 Barlow,system-ui,sans-serif;overflow-x:clip}
+button,select,input{font:inherit;color:inherit}
+button{min-height:44px;padding:8px 14px;border-radius:10px;border:1px solid var(--line);background:#18202b;cursor:pointer}
+button:hover{background:#202a38}button:focus-visible,select:focus-visible,input:focus-visible{outline:3px solid var(--cloth);outline-offset:2px}
+button.pri{background:var(--cloth);border-color:var(--cloth);font-weight:600}
+button:disabled{opacity:.4;cursor:default}
+.app{display:grid;grid-template-columns:minmax(0,1.5fr) minmax(0,1fr);gap:16px;padding:16px;min-height:100%}
+.clock{background:var(--panel);border:1px solid var(--line);border-radius:18px;display:flex;flex-direction:column;padding:20px 24px;position:relative;overflow:hidden}
+.top{display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap}
+.state{font:600 22px/1.1 "Barlow Condensed",sans-serif;letter-spacing:.02em;padding:6px 12px;border-radius:8px;background:#1b2330}
+.num{flex:1;display:flex;align-items:center;justify-content:center;font:800 clamp(140px,30vw,460px)/.85 "Barlow Condensed",sans-serif;font-variant-numeric:tabular-nums;transition:color .2s}
+.num.warn{color:var(--warn)}.num.bad{color:var(--bad)}.num.idle{color:#3a4554}
+.num.flash{animation:fl .5s steps(2) infinite}@keyframes fl{50%{opacity:.15}}
+@media (prefers-reduced-motion:reduce){.num.flash{animation:none}}
+.bar{height:16px;border-radius:8px;background:#1b2330;overflow:hidden}.bar i{display:block;height:100%;width:0;background:var(--ok);transition:width .1s linear}
+.players{display:grid;grid-template-columns:1fr 1fr;gap:12px;margin-top:16px}
+.pl{border:2px solid var(--line);border-radius:12px;padding:10px 14px;display:flex;justify-content:space-between;align-items:center;gap:8px;cursor:pointer}
+.pl.on{border-color:var(--cloth);background:#0f1c2e}
+.pl input{background:transparent;border:0;font:600 20px "Barlow Condensed",sans-serif;width:100%}
+.ext{font-size:13px;padding:3px 8px;border-radius:6px;background:#173b28;color:var(--ok);white-space:nowrap}.ext.used{background:#2a1a1a;color:#a66}
+.toast{position:absolute;left:50%;top:40%;transform:translate(-50%,-50%);font:800 clamp(36px,6vw,80px) "Barlow Condensed";background:var(--cloth);padding:10px 30px;border-radius:14px;opacity:0;pointer-events:none;transition:opacity .25s;white-space:nowrap}
+.toast.show{opacity:1}
+.side{display:flex;flex-direction:column;gap:12px}
+.card{background:var(--panel);border:1px solid var(--line);border-radius:14px;padding:14px}
+.cam{position:relative;background:#000;border-radius:10px;overflow:hidden;aspect-ratio:16/9}
+.cam canvas{position:absolute;inset:0;width:100%;height:100%;touch-action:none}
+.cam .hint{position:absolute;inset:0;display:grid;place-items:center;text-align:center;padding:20px;color:var(--dim)}
+.row{display:flex;gap:8px;flex-wrap:wrap;align-items:center}
+.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(130px,1fr));gap:8px}
+.meter{position:relative;height:12px;background:#1b2330;border-radius:6px;overflow:hidden;margin:6px 0 2px}.meter i{position:absolute;left:0;top:0;bottom:0;background:var(--cloth)}.meter b{position:absolute;top:0;bottom:0;width:2px;background:var(--warn)}
+.small{font-size:13px;color:var(--dim)}
+label.s{display:grid;grid-template-columns:1fr auto;gap:2px 10px;font-size:14px;margin:8px 0}
+label.s input[type=range]{grid-column:1/-1;width:100%}
+label.c{display:flex;gap:8px;align-items:center;font-size:14px;margin:6px 0}
+select{min-height:44px;background:#18202b;border:1px solid var(--line);border-radius:10px;padding:0 10px;max-width:100%}
+details summary{cursor:pointer;font-weight:600;min-height:32px}
+kbd{font:12px ui-monospace,monospace;background:#1b2330;border:1px solid var(--line);border-radius:4px;padding:1px 5px}
+body.clockonly .side{display:none}body.clockonly .app{grid-template-columns:1fr}
+body.calib .app{grid-template-columns:minmax(0,1fr) minmax(0,1.6fr)}
+@media(max-width:860px){.app,body.calib .app{grid-template-columns:1fr}.num{font-size:clamp(120px,42vw,320px)}}
+</style>
+</head>
+<body>
+<div class="app">
+  <section class="clock" aria-live="polite">
+    <div class="top">
+      <span class="state" id="state">Camera off</span>
+      <span class="small" id="info">Rack 1 · Shot 0</span>
+    </div>
+    <div class="num idle" id="num">30</div>
+    <div class="bar"><i id="bar"></i></div>
+    <div class="players" id="players">
+      <div class="pl on" data-p="0"><input id="n0" value="Player 1" aria-label="Player 1 name"><span class="ext" id="e0">Ext ready</span></div>
+      <div class="pl" data-p="1"><input id="n1" value="Player 2" aria-label="Player 2 name"><span class="ext" id="e1">Ext ready</span></div>
+    </div>
+    <div class="toast" id="toast"></div>
+  </section>
+
+  <aside class="side">
+    <div class="card">
+      <div class="cam" id="camBox">
+        <canvas id="view"></canvas>
+        <div class="hint" id="hint">Start the camera, then tap the four corners of the playing surface.</div>
+      </div>
+      <div class="row" style="margin-top:10px">
+        <button class="pri" id="bCam">Start camera</button>
+        <select id="camSel" aria-label="Camera"><option value="">Default camera</option></select>
+        <button id="bCal" disabled>Set table corners</button>
+      </div>
+      <div class="small" style="margin-top:8px">Ball motion <span id="mv">0</span> px · threshold <span id="mt">8</span> · <span id="poseSt">Wave detection: off</span></div>
+      <div class="meter"><i id="mbar"></i><b id="mth"></b></div>
+    </div>
+
+    <div class="card">
+      <div class="grid">
+        <button id="bRack">New rack <kbd>N</kbd></button>
+        <button id="bSwap">Switch shooter <kbd>Tab</kbd></button>
+        <button id="bExt">Extension <kbd>E</kbd></button>
+        <button id="bStart">Start clock <kbd>S</kbd></button>
+        <button id="bShot">Shot taken <kbd>Space</kbd></button>
+        <button id="bPause">Pause <kbd>P</kbd></button>
+        <button id="bFull">Clock only <kbd>F</kbd></button>
+        <button id="bTest">Test sound</button>
+      </div>
+    </div>
+
+    <div class="card">
+      <details>
+        <summary>Sensitivity and rules</summary>
+        <label class="s">Pixel change threshold <output id="o_diff"></output><input type="range" id="diff" min="10" max="90" step="1"></label>
+        <label class="s">Moving pixels needed for "balls moving" <output id="o_minPx"></output><input type="range" id="minPx" min="1" max="200" step="1"></label>
+        <label class="s">Motion must last to count as a shot (ms) <output id="o_confirm"></output><input type="range" id="confirm" min="50" max="1000" step="25"></label>
+        <label class="s">Stillness needed to call balls settled (ms) <output id="o_settle"></output><input type="range" id="settle" min="300" max="3000" step="50"></label>
+        <label class="s">Compare against frame from (ms ago) <output id="o_lag"></output><input type="range" id="lag" min="66" max="600" step="33"></label>
+        <label class="s">Shot time (s) <output id="o_shot"></output><input type="range" id="shot" min="10" max="60" step="1"></label>
+        <label class="s">Extension (s) <output id="o_ext"></output><input type="range" id="ext" min="10" max="60" step="1"></label>
+        <label class="s">Warning at (s) <output id="o_warn"></output><input type="range" id="warn" min="3" max="20" step="1"></label>
+        <label class="s">Wave: side-to-side swings needed <output id="o_swings"></output><input type="range" id="swings" min="2" max="8" step="1"></label>
+        <label class="c"><input type="checkbox" id="startAtStop"> Clock starts the moment balls stopped (counts the settle delay)</label>
+        <label class="c"><input type="checkbox" id="breakFree"> No clock on the break: first clock starts after the break settles</label>
+        <label class="c"><input type="checkbox" id="usePose"> Track players (wave for extension, and ignore player movement over the table)</label>
+        <label class="c"><input type="checkbox" id="needHead"> Wave must be with hand above the head</label>
+        <label class="c"><input type="checkbox" id="voice"> Spoken calls ("ten seconds", "extension")</label>
+        <label class="c"><input type="checkbox" id="solo"> Solo practice (one player)</label>
+        <label class="c"><input type="checkbox" id="debug"> Show motion pixels and player boxes on the camera view</label>
+        <button id="bReset">Restore defaults</button>
+      </details>
+      <p class="small" style="margin:10px 0 0">Keys: <kbd>N</kbd> new rack, <kbd>Tab</kbd> switch shooter, <kbd>E</kbd> extension, <kbd>S</kbd> start, <kbd>Space</kbd> shot taken, <kbd>R</kbd> reset to full time, <kbd>P</kbd> pause, <kbd>F</kbd> clock only.</p>
+    </div>
+  </aside>
+</div>
+
+<!-- ENGINE START: pure logic, no DOM (also used by tests) -->
+<script id="engine">
+var Engine = (function(){
+  // Build a mask (Uint8Array) of pixels inside polygon pts (normalized 0..1) at w x h.
+  function polyMask(pts, w, h){
+    var m = new Uint8Array(w*h), n = pts.length;
+    for (var y=0; y<h; y++){
+      var py=(y+.5)/h;
+      for (var x=0; x<w; x++){
+        var px=(x+.5)/w, inside=false;
+        for (var i=0,j=n-1;i<n;j=i++){
+          var a=pts[i], b=pts[j];
+          if (((a.y>py)!==(b.y>py)) && (px < (b.x-a.x)*(py-a.y)/(b.y-a.y)+a.x)) inside=!inside;
+        }
+        m[y*w+x]=inside?1:0;
+      }
+    }
+    return m;
+  }
+  // Count changed pixels inside mask, skipping excluded boxes. Returns {count, total, changed(Uint8Array)}
+  function motion(cur, ref, mask, w, h, thr, boxes, out){
+    var ch = out && out.length===w*h ? out : new Uint8Array(w*h); ch.fill(0);
+    var total=0, raw=0;
+    for (var y=0;y<h;y++) for (var x=0;x<w;x++){
+      var i=y*w+x; if(!mask[i]) continue;
+      var skip=false;
+      for (var k=0;k<boxes.length;k++){var b=boxes[k]; if(x>=b.x0&&x<=b.x1&&y>=b.y0&&y<=b.y1){skip=true;break;}}
+      if (skip) continue;
+      total++;
+      var p=i*4, d=Math.max(Math.abs(cur[p]-ref[p]),Math.abs(cur[p+1]-ref[p+1]),Math.abs(cur[p+2]-ref[p+2]));
+      if (d>thr){ch[i]=1;raw++;}
+    }
+    // noise filter: keep pixels with at least 2 changed 4-neighbours
+    var count=0;
+    for (var y2=1;y2<h-1;y2++) for (var x2=1;x2<w-1;x2++){
+      var j=y2*w+x2; if(!ch[j]) continue;
+      if (ch[j-1]+ch[j+1]+ch[j-w]+ch[j+w] >= 2) count++; else ch[j]=2;
+    }
+    return {count:count, total:total, raw:raw, changed:ch, global: total>0 && raw/total>0.5};
+  }
+  // Shot-clock state machine.
+  function Clock(opts){
+    this.o=opts; this.mode='off'; this.remaining=opts.shot; this.endAt=0;
+    this.motionSince=0; this.stillSince=0; this.moving=false; this.events=[];
+    this.rack=1; this.shots=0; this.player=0; this.extUsed=[false,false]; this.warned=false; this.lastSec=-1;
+  }
+  Clock.prototype.emit=function(e){this.events.push(e);};
+  Clock.prototype.arm=function(now){ this.mode = this.o.breakFree ? 'break' : 'waiting'; this.remaining=this.o.shot; this.stillSince=now; };
+  Clock.prototype.newRack=function(now){ if(this.shots>0) this.rack++; this.shots=0; this.extUsed=[false,false]; this.arm(now); this.emit('rack'); };
+  Clock.prototype.startClock=function(now, from){ var start = from||now; this.mode='running'; this.full=this.o.shot; this.endAt=start+this.o.shot*1000; this.warned=false; this.lastSec=-1; this.emit('start'); this.tick(now); };
+  Clock.prototype.shotTaken=function(now){ if(this.mode==='off'||this.mode==='paused')return; this.mode='moving'; this.shots++; this.stillSince=now; this.emit('shot'); };
+  Clock.prototype.extend=function(now){
+    if (this.mode!=='running') return false;
+    var p=this.o.solo?0:this.player; if (this.extUsed[p]) { this.emit('extdenied'); return false; }
+    this.extUsed[p]=true; this.endAt+=this.o.ext*1000; this.full=this.remaining+this.o.ext; this.warned=false; this.emit('ext'); this.tick(now); return true;
+  };
+  Clock.prototype.pause=function(now){
+    if (this.mode==='paused'){ this.mode=this.prev; if(this.mode==='running') this.endAt=now+this.remaining*1000; this.stillSince=now; this.motionSince=0; }
+    else if (this.mode!=='off'){ this.prev=this.mode; this.mode='paused'; }
+  };
+  // Feed one motion sample. movingPx = filtered changed pixel count (or -1 to skip).
+  Clock.prototype.sample=function(now, movingPx){
+    if (movingPx>=0 && this.mode!=='off' && this.mode!=='paused'){
+      var isMoving = movingPx >= this.o.minPx;
+      if (isMoving){ if(!this.motionSince) this.motionSince=now; this.stillSince=0; }
+      else { this.motionSince=0; if(!this.stillSince) this.stillSince=now; }
+      this.moving=isMoving;
+      var confirmed = isMoving && now-this.motionSince >= this.o.confirm;
+      if (confirmed && this.mode!=='moving') this.shotTaken(now);
+      else if (this.mode==='moving' && this.stillSince && now-this.stillSince >= this.o.settle){
+        this.emit('settled');
+        this.startClock(now, this.o.startAtStop ? this.stillSince : now);
+      } else if (this.mode==='waiting' && this.stillSince && now-this.stillSince >= this.o.settle){
+        this.startClock(now, this.o.startAtStop ? this.stillSince : now);
+      }
+    }
+    this.tick(now);
+  };
+  Clock.prototype.tick=function(now){
+    if (this.mode==='running'){
+      this.remaining=Math.max(0,(this.endAt-now)/1000);
+      var sec=Math.ceil(this.remaining);
+      if (!this.warned && this.remaining<=this.o.warn && this.remaining>0){ this.warned=true; this.emit('warn'); }
+      if (sec!==this.lastSec){ this.lastSec=sec; if(sec<=5&&sec>0) this.emit('count'+sec); }
+      if (this.remaining<=0){ this.mode='expired'; this.emit('expired'); }
+    } else if (this.mode!=='paused' && this.mode!=='expired') {
+      this.remaining=this.o.shot;
+    }
+  };
+  // Wave detector over pose landmarks (normalized). Feed each frame's poses.
+  function Wave(){ this.tracks={}; this.lastFire=-1e9; }
+  Wave.prototype.feed=function(now, poses, o){
+    var fired=false;
+    for (var p=0;p<poses.length;p++){
+      var L=poses[p]; if(!L||L.length<17) continue;
+      var ls=L[11], rs=L[12], nose=L[0];
+      var sw=Math.hypot(ls.x-rs.x, ls.y-rs.y); if (!(sw>0.02)) continue;
+      var sides=[[15,11],[16,12]];
+      for (var s=0;s<2;s++){
+        var wr=L[sides[s][0]], sh=L[sides[s][1]], key=p+'_'+s;
+        var vis = (wr.visibility==null||wr.visibility>0.4);
+        var raised = vis && (o.needHead ? wr.y < nose.y : wr.y < sh.y);
+        var t=this.tracks[key];
+        if (!raised){ delete this.tracks[key]; continue; }
+        var x=(wr.x-sh.x)/sw;
+        if (!t){ this.tracks[key]={ext:x,dir:0,rev:[],t0:now}; continue; }
+        var amp=o.waveAmp||0.35;
+        if (t.dir>=0 && x < t.ext-amp){ if(t.dir>0) t.rev.push(now); t.dir=-1; t.ext=x; }
+        else if (t.dir<=0 && x > t.ext+amp){ if(t.dir<0) t.rev.push(now); t.dir=1; t.ext=x; }
+        else if ((t.dir>0 && x>t.ext)||(t.dir<0 && x<t.ext)) t.ext=x;
+        t.rev=t.rev.filter(function(r){return now-r<2500;});
+        if (t.rev.length+1 >= o.swings && now-this.lastFire>3000){ fired=true; this.lastFire=now; this.tracks={}; return true; }
+      }
+    }
+    return fired;
+  };
+  // Bounding box of a pose in pixel coords at w x h, padded.
+  function poseBox(L, w, h, pad){
+    var x0=1,y0=1,x1=0,y1=0,n=0;
+    for (var i=0;i<L.length;i++){var q=L[i]; if(q.visibility!=null&&q.visibility<0.3) continue; n++; x0=Math.min(x0,q.x);y0=Math.min(y0,q.y);x1=Math.max(x1,q.x);y1=Math.max(y1,q.y);}
+    if (n<5) return null;
+    var pw=(x1-x0)*pad, ph=(y1-y0)*pad;
+    return {x0:Math.floor((x0-pw)*w), y0:Math.floor((y0-ph)*h), x1:Math.ceil((x1+pw)*w), y1:Math.ceil((y1+ph)*h)};
+  }
+  return {polyMask:polyMask, motion:motion, Clock:Clock, Wave:Wave, poseBox:poseBox};
+})();
+if (typeof module!=='undefined') module.exports=Engine;
+</script>
+<!-- ENGINE END -->
+
+<script>
+{
+const $=id=>document.getElementById(id);
+const DEF={diff:28,minPx:8,confirm:150,settle:1000,lag:200,shot:30,ext:30,warn:10,swings:3,startAtStop:true,breakFree:true,usePose:true,needHead:true,voice:true,solo:false,debug:true,waveAmp:0.35};
+const KEY='poolShotClock.v1';
+let saved={}; try{saved=JSON.parse(localStorage.getItem(KEY)||'{}')}catch(e){}
+const O=Object.assign({},DEF,saved.o||{});
+let corners=saved.corners||null;
+const save=()=>{try{localStorage.setItem(KEY,JSON.stringify({o:O,corners,names:[$('n0').value,$('n1').value]}))}catch(e){}};
+if(saved.names){$('n0').value=saved.names[0];$('n1').value=saved.names[1];}
+
+const clock=new Engine.Clock(O), wave=new Engine.Wave();
+const W=320; let H=180;
+const view=$('view'), vctx=view.getContext('2d');
+const proc=document.createElement('canvas'), pctx=proc.getContext('2d',{willReadFrequently:true});
+const video=document.createElement('video'); video.playsInline=true; video.muted=true;
+let stream=null, mask=null, frames=[], changedBuf=null, lastRes=null, poses=[], boxes=[], calib=null;
+let landmarker=null, poseBusy=false, lastPoseT=0;
+
+// ---------- settings UI
+const sliders=['diff','minPx','confirm','settle','lag','shot','ext','warn','swings'];
+const checks=['startAtStop','breakFree','usePose','needHead','voice','solo','debug'];
+function bindSettings(){
+  sliders.forEach(k=>{const el=$(k);el.value=O[k];$('o_'+k).textContent=O[k];el.oninput=()=>{O[k]=+el.value;$('o_'+k).textContent=O[k];save();if(k==='shot')clock.tick(performance.now());}});
+  checks.forEach(k=>{const el=$(k);el.checked=!!O[k];el.onchange=()=>{O[k]=el.checked;save();if(k==='usePose'&&O.usePose&&stream)loadPose();if(k==='solo')renderPlayers();}});
+}
+bindSettings();
+$('bReset').onclick=()=>{Object.assign(O,DEF);bindSettings();save();renderPlayers();};
+$('n0').oninput=$('n1').oninput=save;
+
+// ---------- audio
+let ac=null;
+function audio(){ if(!ac){try{ac=new (window.AudioContext||window.webkitAudioContext)()}catch(e){}} if(ac&&ac.state==='suspended')ac.resume(); return ac; }
+function beep(freq,dur,vol=0.35,type='square'){const a=audio();if(!a)return;const o=a.createOscillator(),g=a.createGain();o.type=type;o.frequency.value=freq;g.gain.setValueAtTime(vol,a.currentTime);g.gain.exponentialRampToValueAtTime(0.001,a.currentTime+dur);o.connect(g).connect(a.destination);o.start();o.stop(a.currentTime+dur);}
+function say(t){ if(!O.voice||!window.speechSynthesis)return; speechSynthesis.cancel(); const u=new SpeechSynthesisUtterance(t); u.rate=1.1; speechSynthesis.speak(u); }
+function buzzer(){ beep(180,1.2,0.5,'sawtooth'); beep(186,1.2,0.4,'square'); }
+
+// ---------- camera
+async function listCams(){
+  try{const devs=(await navigator.mediaDevices.enumerateDevices()).filter(d=>d.kind==='videoinput');
+    const sel=$('camSel'),cur=sel.value; sel.innerHTML='<option value="">Default camera</option>'+devs.map((d,i)=>`<option value="${d.deviceId.replace(/"/g,'')}">${(d.label||('Camera '+(i+1))).replace(/[<>&"]/g,'')}</option>`).join(''); sel.value=cur;}catch(e){}
+}
+async function startCam(){
+  audio();
+  const inFrame=(()=>{try{return window.self!==window.top}catch(e){return true}})();
+  if(!navigator.mediaDevices||!navigator.mediaDevices.getUserMedia){
+    $('hint').textContent=inFrame?'Camera blocked: this page is open inside another app\'s preview. Open it directly in Chrome or Safari.'
+      :!window.isSecureContext?'Camera blocked: the page was opened as '+location.protocol+' which phones treat as insecure. Open it from an https:// link (or in Chrome on a computer).'
+      :'Camera blocked: this browser offers no camera access to pages. Try Chrome or Safari.';
+    $('hint').style.display='grid';return;}
+  if(stream)stream.getTracks().forEach(t=>t.stop());
+  const id=$('camSel').value;
+  const c={audio:false,video:id?{deviceId:{exact:id},width:{ideal:1280},height:{ideal:720}}:{facingMode:{ideal:'environment'},width:{ideal:1280},height:{ideal:720}}};
+  try{stream=await navigator.mediaDevices.getUserMedia(c);}catch(e){const why={NotAllowedError:inFrame?'the app showing this page blocks the camera. Open it directly in Chrome or Safari.':'the browser or phone settings refused. On iPhone check Settings > Safari (or Chrome) > Camera; on Android check site settings.',NotReadableError:'another app is using the camera. Close it and try again.',OverconstrainedError:'that camera is unavailable. Pick Default camera.',NotFoundError:'no camera found.'}[e.name]||e.message;
+    $('hint').textContent='Camera error ('+e.name+'): '+why;$('hint').style.display='grid';return;}
+  video.srcObject=stream; await video.play();
+  H=Math.round(W*video.videoHeight/video.videoWidth)||180; proc.width=W; proc.height=H; frames=[];
+  $('camBox').style.aspectRatio=video.videoWidth+'/'+video.videoHeight;
+  $('bCam').textContent='Restart camera'; $('bCal').disabled=false;
+  buildMask(); listCams();
+  if(!corners){$('hint').textContent='Tap the four corners of the playing surface (cushion noses), in any order around the table.';startCalib();}
+  else $('hint').style.display='none';
+  if(clock.mode==='off')clock.arm(performance.now());
+  if(O.usePose)loadPose();
+  requestAnimationFrame(loop);
+}
+$('bCam').onclick=startCam; $('camSel').onchange=()=>{if(stream)startCam();};
+function buildMask(){ mask = corners&&corners.length===4 ? Engine.polyMask(corners,W,H) : null; changedBuf=new Uint8Array(W*H); }
+
+// ---------- calibration
+function startCalib(){calib=[];document.body.classList.add('calib');$('hint').style.display='grid';$('hint').style.pointerEvents='none';$('hint').textContent='Tap corner 1 of 4';}
+$('bCal').onclick=startCalib;
+view.addEventListener('pointerdown',ev=>{
+  if(!calib)return; const r=view.getBoundingClientRect();
+  calib.push({x:(ev.clientX-r.left)/r.width,y:(ev.clientY-r.top)/r.height});
+  if(calib.length<4){$('hint').textContent='Tap corner '+(calib.length+1)+' of 4';return;}
+  // order corners around centroid so any tap order works
+  const cx=calib.reduce((s,p)=>s+p.x,0)/4, cy=calib.reduce((s,p)=>s+p.y,0)/4;
+  corners=calib.sort((a,b)=>Math.atan2(a.y-cy,a.x-cx)-Math.atan2(b.y-cy,b.x-cx)); calib=null;
+  document.body.classList.remove('calib'); $('hint').style.display='none'; buildMask(); save();
+});
+
+// ---------- pose
+async function loadPose(){
+  if(landmarker||loadPose.busy)return; loadPose.busy=true; $('poseSt').textContent='Wave detection: loading…';
+  try{
+    const v='0.10.14', m=await import(`https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@${v}/vision_bundle.mjs`);
+    const fs=await m.FilesetResolver.forVisionTasks(`https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@${v}/wasm`);
+    const mk=d=>m.PoseLandmarker.createFromOptions(fs,{baseOptions:{modelAssetPath:'https://storage.googleapis.com/mediapipe-models/pose_landmarker/pose_landmarker_lite/float16/1/pose_landmarker_lite.task',delegate:d},runningMode:'VIDEO',numPoses:2});
+    try{landmarker=await mk('GPU');}catch(e){landmarker=await mk('CPU');}
+    $('poseSt').textContent='Wave detection: ready';
+  }catch(e){$('poseSt').textContent='Wave detection: failed to load (needs internet). Use E for extensions.';}
+  loadPose.busy=false;
+}
+function runPose(now){
+  if(!landmarker||!O.usePose||now-lastPoseT<70)return; lastPoseT=now;
+  try{const r=landmarker.detectForVideo(video,now); poses=r.landmarks||[];}catch(e){poses=[];}
+  boxes=poses.map(L=>Engine.poseBox(L,W,H,0.12)).filter(Boolean);
+  if(wave.feed(now,poses,O)){ if(clock.mode==='running') clock.extend(now); else toast('Wave seen, no clock running'); }
+}
+
+// ---------- main loop
+function loop(){
+  if(!stream)return; requestAnimationFrame(loop);
+  const now=performance.now();
+  if(video.readyState<2)return;
+  if(O.usePose)runPose(now); else {poses=[];boxes=[];}
+  pctx.drawImage(video,0,0,W,H);
+  const cur=pctx.getImageData(0,0,W,H).data;
+  frames.push({t:now,d:cur}); while(frames.length>2&&frames[1].t<=now-O.lag)frames.shift();
+  let px=-1;
+  if(mask&&!calib&&frames.length>1&&now-frames[0].t>=O.lag*0.8){
+    lastRes=Engine.motion(cur,frames[0].d,mask,W,H,O.diff,boxes,changedBuf);
+    px=lastRes.global?-1:lastRes.count;
+  }
+  clock.sample(now,px);
+  handleEvents(); draw(cur); render(px);
+}
+
+function draw(cur){
+  const vw=view.clientWidth,vh=view.clientHeight,dpr=Math.min(2,devicePixelRatio||1);
+  if(view.width!==Math.round(vw*dpr)){view.width=Math.round(vw*dpr);view.height=Math.round(vh*dpr);}
+  const cw=view.width,chh=view.height; vctx.drawImage(video,0,0,cw,chh);
+  if(O.debug&&lastRes&&mask&&!calib){
+    const img=vctx.createImageData(W,H),ch=lastRes.changed;
+    for(let i=0;i<ch.length;i++)if(ch[i]===1){img.data[i*4]=255;img.data[i*4+1]=40;img.data[i*4+2]=40;img.data[i*4+3]=230;}
+    const t=draw.t||(draw.t=document.createElement('canvas'));if(t.width!==W||t.height!==H){t.width=W;t.height=H;}t.getContext('2d').putImageData(img,0,0);
+    vctx.imageSmoothingEnabled=false;vctx.drawImage(t,0,0,cw,chh);vctx.imageSmoothingEnabled=true;
+    vctx.fillStyle='rgba(31,111,209,.25)';vctx.strokeStyle='#1f6fd1';vctx.lineWidth=2*dpr;
+    boxes.forEach(b=>{const x=b.x0/W*cw,y=b.y0/H*chh,w=(b.x1-b.x0)/W*cw,h=(b.y1-b.y0)/H*chh;vctx.fillRect(x,y,w,h);vctx.strokeRect(x,y,w,h);});
+    vctx.fillStyle='#fff';poses.forEach(L=>[0,11,12,13,14,15,16].forEach(i=>{const q=L[i];vctx.beginPath();vctx.arc(q.x*cw,q.y*chh,4*dpr,0,7);vctx.fill();}));
+  }
+  const pts=calib||corners;
+  if(pts&&pts.length){vctx.strokeStyle='#3ecf8e';vctx.fillStyle='#3ecf8e';vctx.lineWidth=3*dpr;vctx.beginPath();
+    pts.forEach((p,i)=>{const x=p.x*cw,y=p.y*chh;i?vctx.lineTo(x,y):vctx.moveTo(x,y);});if(!calib)vctx.closePath();vctx.stroke();
+    pts.forEach(p=>{vctx.beginPath();vctx.arc(p.x*cw,p.y*chh,7*dpr,0,7);vctx.fill();});}
+}
+
+const LABEL={off:'Camera off',waiting:'Waiting for balls to settle',break:'Ready for the break',moving:'Balls moving',running:'Shot clock running',expired:'Time',paused:'Paused'};
+function render(px){
+  const m=clock.mode, r=clock.remaining, n=$('num');
+  n.textContent=m==='expired'?'0':Math.ceil(r);
+  n.className='num'+((m==='off'||m==='waiting'||m==='break'||m==='moving')?' idle':'')+(m==='running'&&r<=5?' bad':m==='running'&&r<=O.warn?' warn':'')+(m==='expired'?' bad flash':'');
+  if(m==='break')n.textContent='BRK';
+  const full=clock.full||O.shot;
+  const bar=$('bar'); bar.style.width=(m==='running'?Math.min(100,r/Math.max(full,r)*100):m==='expired'?0:100)+'%';
+  bar.style.background=m==='running'&&r<=5?'var(--bad)':m==='running'&&r<=O.warn?'var(--warn)':'var(--ok)';
+  $('state').textContent=LABEL[m]; $('info').textContent=`Rack ${clock.rack} · Shot ${clock.shots}`;
+  if(px>=0){$('mv').textContent=px;$('mbar').style.width=Math.min(100,px/(O.minPx*3)*100)+'%';}
+  $('mt').textContent=O.minPx; $('mth').style.left='33.3%';
+  $('bPause').innerHTML=(m==='paused'?'Resume':'Pause')+' <kbd>P</kbd>';
+}
+function renderPlayers(){
+  [0,1].forEach(p=>{const el=document.querySelector(`.pl[data-p="${p}"]`);el.classList.toggle('on',clock.player===p);
+    const e=$('e'+p);e.textContent=clock.extUsed[p]?'Ext used':'Ext ready';e.classList.toggle('used',clock.extUsed[p]);});
+  document.querySelector('.pl[data-p="1"]').style.display=O.solo?'none':'';
+  $('players').style.gridTemplateColumns=O.solo?'1fr':'1fr 1fr';
+}
+let toastT=0; function toast(t){const el=$('toast');el.textContent=t;el.classList.add('show');clearTimeout(toastT);toastT=setTimeout(()=>el.classList.remove('show'),1600);}
+function handleEvents(){
+  const ev=clock.events.splice(0);
+  ev.forEach(e=>{
+    if(e==='warn'){beep(880,0.35);say(O.warn+' seconds');}
+    else if(/^count[1-5]$/.test(e)){beep(1200,0.12);}
+    else if(e==='expired'){buzzer();say('Time');}
+    else if(e==='ext'){beep(660,.15);setTimeout(()=>beep(990,.25),160);toast('+'+O.ext+'s extension');say('Extension');renderPlayers();}
+    else if(e==='extdenied'){beep(220,.4);toast('Extension already used');}
+    else if(e==='start'){beep(520,.08,.2,'sine');}
+    else if(e==='rack'){toast('New rack');renderPlayers();}
+  });
+}
+
+// ---------- controls
+const act={
+  rack:()=>{audio();clock.newRack(performance.now());},
+  swap:()=>{if(O.solo)return;clock.player=1-clock.player;renderPlayers();},
+  ext:()=>{audio();if(!clock.extend(performance.now())&&clock.mode!=='running')toast('No clock running');},
+  start:()=>{audio();if(clock.mode!=='off'&&clock.mode!=='paused')clock.startClock(performance.now());},
+  shot:()=>clock.shotTaken(performance.now()),
+  pause:()=>clock.pause(performance.now()),
+  reset:()=>{if(clock.mode==='running'||clock.mode==='expired')clock.startClock(performance.now());},
+  full:()=>document.body.classList.toggle('clockonly'),
+};
+$('bRack').onclick=act.rack;$('bSwap').onclick=act.swap;$('bExt').onclick=act.ext;$('bStart').onclick=act.start;$('bShot').onclick=act.shot;$('bPause').onclick=act.pause;$('bFull').onclick=act.full;
+$('bTest').onclick=()=>{beep(880,.3);setTimeout(buzzer,500);say('Ten seconds');};
+document.querySelectorAll('.pl').forEach(el=>el.addEventListener('click',e=>{if(e.target.tagName==='INPUT'||O.solo)return;clock.player=+el.dataset.p;renderPlayers();}));
+document.addEventListener('keydown',e=>{
+  if(e.target.tagName==='INPUT'&&e.target.type!=='range'&&e.target.type!=='checkbox')return;
+  const k=e.key.toLowerCase(), map={n:'rack',tab:'swap',e:'ext',s:'start',' ':'shot',p:'pause',r:'reset',f:'full'};
+  if(map[k]){e.preventDefault();act[map[k]]();}
+});
+renderPlayers(); render(-1);
+setInterval(()=>{if(!stream){clock.tick(performance.now());handleEvents();render(-1);}},100);
+}
+</script>
+</body>
+</html>
